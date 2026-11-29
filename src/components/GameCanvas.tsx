@@ -31,6 +31,12 @@ import {
   TOTAL_STAGES,
 } from '../game/engine';
 import { renderSkyguardScene, renderStaticBackdrop } from '../game/renderer';
+import { soundEngine } from '../game/sound';
+import {
+  createLowLifeBeepState,
+  resetLowLifeBeepState,
+  stepLowLifeBeepTimer,
+} from '../game/soundLogic';
 import type {
   BossEnemy,
   CloudSpec,
@@ -171,6 +177,7 @@ export function GameCanvas({
     let boss: BossEnemy | null = null;
     let enemiesDefeated = 0;
     let score = 0;
+    const lowLifeBeepState = createLowLifeBeepState();
     let lastReportedLives = player.lives;
     let lastReportedStage = wave.stage;
     let lastReportedScore = 0;
@@ -202,6 +209,7 @@ export function GameCanvas({
       wave = createWaveFromRefs();
       enemiesDefeated = 0;
       score = 0;
+      resetLowLifeBeepState(lowLifeBeepState);
       clearHeldInputs();
 
       if (lastReportedLives !== player.lives) {
@@ -281,6 +289,7 @@ export function GameCanvas({
     observer.observe(container);
 
     const onKeyDown = (event: KeyboardEvent) => {
+      soundEngine.unlock();
       if (gameStateRef.current === 'playing') {
         if (
           event.code === 'ArrowUp' ||
@@ -292,7 +301,9 @@ export function GameCanvas({
           event.preventDefault();
         }
         if (event.code === 'Space' && !event.repeat) {
-          activateShield(player);
+          if (activateShield(player)) {
+            soundEngine.play('shield_activate');
+          }
         }
       }
       keysHeld.add(event.code);
@@ -324,6 +335,7 @@ export function GameCanvas({
       if (event.button !== 0) {
         return;
       }
+      soundEngine.unlock();
       if (gameStateRef.current !== 'playing') {
         return;
       }
@@ -374,6 +386,7 @@ export function GameCanvas({
           resetRunSimulation();
         } else if (currentState === 'paused' || currentState === 'gameover') {
           clearHeldInputs();
+          resetLowLifeBeepState(lowLifeBeepState);
         } else if (currentState === 'playing' && prevState === 'title') {
           resetRunSimulation();
         }
@@ -416,7 +429,9 @@ export function GameCanvas({
           player.aimAngle = DEFAULT_AIM_ANGLE;
         }
 
-        stepShooting(player, mouseDown, dt, projectiles);
+        if (stepShooting(player, mouseDown, dt, projectiles)) {
+          soundEngine.play('shoot');
+        }
         stepProjectiles(projectiles, dt, width, height);
 
         stepEnemySpawning(
@@ -439,6 +454,7 @@ export function GameCanvas({
           height
         );
         if (boss && boss.hp > 0) {
+          const prevBossPhase = boss.phase;
           stepBoss(
             boss,
             enemyProjectiles,
@@ -448,6 +464,9 @@ export function GameCanvas({
             width,
             height
           );
+          if (prevBossPhase !== 'charge_windup' && boss.phase === 'charge_windup') {
+            soundEngine.play('boss_windup');
+          }
         }
         stepEnemyProjectiles(enemyProjectiles, dt, width, height);
 
@@ -462,6 +481,15 @@ export function GameCanvas({
         );
         enemiesDefeated += combat.enemiesDestroyed;
         score += combat.scoreEarned;
+
+        if (combat.bossDefeated) {
+          soundEngine.play('boss_defeat');
+        } else if (combat.enemiesDestroyed > 0) {
+          soundEngine.play('enemy_defeat');
+        }
+        if (combat.playerHit) {
+          soundEngine.play(combat.gameOver ? 'game_over' : 'player_hit');
+        }
 
         if (score !== lastReportedScore) {
           lastReportedScore = score;
@@ -525,6 +553,7 @@ export function GameCanvas({
 
           const stageEvent = stepStageProgression(wave, enemies, dt);
           if (stageEvent.type === 'stage_cleared') {
+            soundEngine.play('stage_clear');
             const msg = `STAGE ${stageEvent.clearedStage} CLEARED!`;
             lastReportedBanner = msg;
             callbacksRef.current.onBannerMessageChange(msg);
@@ -536,6 +565,7 @@ export function GameCanvas({
               callbacksRef.current.onStageChange(stageEvent.nextStage);
             }
           } else if (stageEvent.type === 'boss_incoming') {
+            soundEngine.play('boss_incoming');
             const msg = 'FINAL BOSS INCOMING';
             lastReportedBanner = msg;
             callbacksRef.current.onBannerMessageChange(msg);
@@ -553,6 +583,9 @@ export function GameCanvas({
         player.lives,
         runEndedThisFrame ? 'gameover' : currentState
       );
+      if (stepLowLifeBeepTimer(lowLifeBeepState, lowLifeWarning, dt)) {
+        soundEngine.play('low_life_pulse');
+      }
 
       const heroXStr = String(Math.round(player.x));
       const heroYStr = String(Math.round(player.y));
@@ -571,6 +604,9 @@ export function GameCanvas({
       const bossXStr = boss ? String(Math.round(boss.x)) : '';
       const bossYStr = boss ? String(Math.round(boss.y)) : '';
       const lowLifeStr = lowLifeWarning ? '1' : '0';
+      const soundCountStr = String(soundEngine.playedCount);
+      const soundLastStr = soundEngine.lastEffect ?? '';
+      const soundMutedStr = soundEngine.isMuted() ? '1' : '0';
 
       if (canvas.dataset.heroX !== heroXStr) canvas.dataset.heroX = heroXStr;
       if (canvas.dataset.heroY !== heroYStr) canvas.dataset.heroY = heroYStr;
@@ -592,6 +628,12 @@ export function GameCanvas({
       if (canvas.dataset.bossY !== bossYStr) canvas.dataset.bossY = bossYStr;
       if (canvas.dataset.lowLifeWarning !== lowLifeStr)
         canvas.dataset.lowLifeWarning = lowLifeStr;
+      if (canvas.dataset.soundCount !== soundCountStr)
+        canvas.dataset.soundCount = soundCountStr;
+      if (canvas.dataset.soundLast !== soundLastStr)
+        canvas.dataset.soundLast = soundLastStr;
+      if (canvas.dataset.soundMuted !== soundMutedStr)
+        canvas.dataset.soundMuted = soundMutedStr;
 
       if (needsRender) {
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
